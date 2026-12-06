@@ -345,18 +345,28 @@ def path_option(value: str) -> Path:
     return Path(value).expanduser()
 
 
+def default_config_path() -> Path:
+    """Find repos.lock.json beside the script or in its parent checkout."""
+    script_dir = Path(__file__).resolve().parent
+    for directory in (script_dir, script_dir.parent):
+        candidate = directory / DEFAULT_CONFIG_NAME
+        if candidate.is_file():
+            return candidate
+    return script_dir / DEFAULT_CONFIG_NAME
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--config",
         type=path_option,
         default=path_option(
-            os.environ.get(
-                "REPO_CONFIG",
-                str(Path(__file__).resolve().parent / DEFAULT_CONFIG_NAME),
-            )
+            os.environ.get("REPO_CONFIG") or str(default_config_path())
         ),
-        help="repository policy file (default: repos.lock.json beside this script)",
+        help=(
+            "repository policy file "
+            "(default: repos.lock.json beside this script or its parent)"
+        ),
     )
     parser.add_argument("--root", type=path_option, default=Path("/"))
     parser.add_argument(

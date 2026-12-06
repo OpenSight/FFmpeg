@@ -186,7 +186,7 @@ class TLSStub:
 
 def run_script(
     root, primary, vault, *args, env_extra=None, record=None,
-    cli_mirrors=True, trust_cert=True,
+    cli_mirrors=True, trust_cert=True, config=True,
 ):
     environment = os.environ.copy()
     for name in (
@@ -199,11 +199,10 @@ def run_script(
         environment["SSL_CERT_FILE"] = str(tls_certificate()["cert"])
     if env_extra:
         environment.update(env_extra)
-    command = [
-        sys.executable, str(SCRIPT),
-        "--config", str(CONFIG),
-        "--root", str(root),
-    ]
+    command = [sys.executable, str(SCRIPT)]
+    if config:
+        command += ["--config", str(CONFIG)]
+    command += ["--root", str(root)]
     if cli_mirrors:
         command += ["--mirror", primary, "--vault-mirror", vault]
     if record is not None:
@@ -468,6 +467,21 @@ class ConfigureReposBehaviourTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_managed(stub.url("almalinux"))
+
+    def test_empty_repo_config_environment_uses_default(self):
+        mirror = "https://mirrors.example.invalid/almalinux"
+        result = run_script(
+            self.root, mirror, mirror,
+            "--no-verify",
+            env_extra={"REPO_CONFIG": ""},
+            config=False,
+            trust_cert=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            repo_file(self.root, "almalinux-baseos.repo")["baseos"]["baseurl"],
+            f"{mirror}/10.2/BaseOS/x86_64_v2/os/",
+        )
 
     def test_record_and_repo_files_are_byte_deterministic(self):
         stub = TLSStub({"almalinux-vault": 404}, default=200)
