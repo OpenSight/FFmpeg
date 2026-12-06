@@ -3,7 +3,10 @@
 set -euo pipefail
 
 rpm_path=${1:?usage: verify-installed.sh RPM_PATH}
-: "${MIRROR:=https://mirrors.aliyun.com/almalinux}"
+: "${MIRROR:=}"
+: "${VAULT_MIRROR:=}"
+: "${NO_VAULT:=0}"
+: "${REPO_CONFIG:=/packaging/repos.lock.json}"
 
 fail() {
     printf 'installed package verification failed: %s\n' "$*" >&2
@@ -13,7 +16,11 @@ fail() {
 (( EUID == 0 )) || fail "must run as root inside the target container"
 [[ -f $rpm_path ]] || fail "RPM not found: $rpm_path"
 
-python3 /packaging/configure-repos.py --mirror "$MIRROR"
+repo_args=(--config "$REPO_CONFIG" --record /tmp/repository-source.json)
+[[ -n $MIRROR ]] && repo_args+=(--mirror "$MIRROR")
+[[ -n $VAULT_MIRROR ]] && repo_args+=(--vault-mirror "$VAULT_MIRROR")
+[[ $NO_VAULT == 1 ]] && repo_args+=(--no-vault)
+python3 /packaging/configure-repos.py "${repo_args[@]}"
 dnf -y --setopt=install_weak_deps=False install "$rpm_path"
 rpm -q opensight-ffmpeg
 

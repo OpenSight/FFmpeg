@@ -3,15 +3,22 @@
 set -euo pipefail
 
 srpm=${1:?usage: rebuild-srpm.sh SRPM}
-: "${MIRROR:=https://mirrors.aliyun.com/almalinux}"
+: "${MIRROR:=}"
+: "${VAULT_MIRROR:=}"
+: "${NO_VAULT:=0}"
 : "${JOBS:=$(nproc)}"
 : "${PACKAGING_DIR:=/packaging}"
 : "${OUTPUT_DIR:=/out}"
+: "${REPO_CONFIG:=$PACKAGING_DIR/repos.lock.json}"
 
 export LC_ALL=C
 mkdir -p "$OUTPUT_DIR/rpmbuild"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS} "$OUTPUT_DIR/rebuilt"
 
-python3 "$PACKAGING_DIR/configure-repos.py" --mirror "$MIRROR"
+repo_args=(--config "$REPO_CONFIG" --record "$OUTPUT_DIR/repository-source.json")
+[[ -n $MIRROR ]] && repo_args+=(--mirror "$MIRROR")
+[[ -n $VAULT_MIRROR ]] && repo_args+=(--vault-mirror "$VAULT_MIRROR")
+[[ $NO_VAULT == 1 ]] && repo_args+=(--no-vault)
+python3 "$PACKAGING_DIR/configure-repos.py" "${repo_args[@]}"
 dnf -y --setopt=install_weak_deps=False install dnf-plugins-core rpm-build \
     2>&1 | tee "$OUTPUT_DIR/dnf-tools.log"
 dnf -y --enablerepo=crb --setopt=install_weak_deps=False builddep "$srpm" \
