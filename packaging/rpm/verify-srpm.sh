@@ -89,7 +89,16 @@ printf 'candidate sha256: %s\nrebuilt sha256:   %s\n' "$candidate_sha" "$rebuilt
     || echo "rebuilt RPM is not byte-identical; payload and metadata match"
 
 echo "== rebuilt package checks and isolated install =="
-bash "$SCRIPT_DIR/verify-package.sh" --rpm "$rebuilt_rpm" --srpm "$srpm_path" \
-    --mirror "$mirror"
+verify_args=(--rpm "$rebuilt_rpm" --srpm "$srpm_path")
+if [[ -n $mirror ]]; then
+    verify_args+=(--mirror "$mirror")
+fi
+if [[ -n $vault_mirror ]]; then
+    verify_args+=(--vault-mirror "$vault_mirror")
+fi
+if [[ $no_vault == 1 ]]; then
+    verify_args+=(--no-vault)
+fi
+bash "$SCRIPT_DIR/verify-package.sh" "${verify_args[@]}"
 
 echo "SRPM rebuild verification passed for $rebuilt_nevra"

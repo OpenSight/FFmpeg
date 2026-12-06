@@ -9,17 +9,16 @@ srpm=${1:?usage: rebuild-srpm.sh SRPM}
 : "${JOBS:=$(nproc)}"
 : "${PACKAGING_DIR:=/packaging}"
 : "${OUTPUT_DIR:=/out}"
-: "${REPO_SCRIPT:=$PACKAGING_DIR/configure-repos.py}"
-: "${REPO_CONFIG_FILE:=$PACKAGING_DIR/repos.lock.json}"
+: "${REPO_CONFIG:=$PACKAGING_DIR/repos.lock.json}"
 
 export LC_ALL=C
 mkdir -p "$OUTPUT_DIR/rpmbuild"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS} "$OUTPUT_DIR/rebuilt"
 
-repo_args=(--config "$REPO_CONFIG_FILE" --record "$OUTPUT_DIR/repository-source.json")
+repo_args=(--config "$REPO_CONFIG" --record "$OUTPUT_DIR/repository-source.json")
 [[ -n $MIRROR ]] && repo_args+=(--mirror "$MIRROR")
 [[ -n $VAULT_MIRROR ]] && repo_args+=(--vault-mirror "$VAULT_MIRROR")
 [[ $NO_VAULT == 1 ]] && repo_args+=(--no-vault)
-python3 "$REPO_SCRIPT" "${repo_args[@]}"
+python3 "$PACKAGING_DIR/configure-repos.py" "${repo_args[@]}"
 dnf -y --setopt=install_weak_deps=False install dnf-plugins-core rpm-build \
     2>&1 | tee "$OUTPUT_DIR/dnf-tools.log"
 dnf -y --enablerepo=crb --setopt=install_weak_deps=False builddep "$srpm" \

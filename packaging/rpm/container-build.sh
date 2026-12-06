@@ -10,8 +10,7 @@ set -euo pipefail
 : "${PACKAGING_DIR:=/packaging}"
 : "${SOURCES_DIR:=/sources}"
 : "${LOGS_DIR:=/logs}"
-: "${REPO_SCRIPT:=$PACKAGING_DIR/configure-repos.py}"
-: "${REPO_CONFIG_FILE:=$PACKAGING_DIR/repos.lock.json}"
+: "${REPO_CONFIG:=$PACKAGING_DIR/repos.lock.json}"
 
 export LC_ALL=C
 mkdir -p "$LOGS_DIR" "$RPMBUILD_TOPDIR"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
@@ -22,11 +21,11 @@ printf 'build container: mirror=%s vault_mirror=%s no_vault=%s jobs=%s\n' \
 bash "$PACKAGING_DIR/verify-build-environment.sh" pre \
     | tee "$LOGS_DIR/build-environment-pre.txt"
 
-repo_args=(--config "$REPO_CONFIG_FILE" --record "$LOGS_DIR/repository-source.json")
+repo_args=(--config "$REPO_CONFIG" --record "$LOGS_DIR/repository-source.json")
 [[ -n $MIRROR ]] && repo_args+=(--mirror "$MIRROR")
 [[ -n $VAULT_MIRROR ]] && repo_args+=(--vault-mirror "$VAULT_MIRROR")
 [[ $NO_VAULT == 1 ]] && repo_args+=(--no-vault)
-python3 "$REPO_SCRIPT" "${repo_args[@]}" \
+python3 "$PACKAGING_DIR/configure-repos.py" "${repo_args[@]}" \
     | tee "$LOGS_DIR/repositories.txt"
 
 dnf -y --setopt=install_weak_deps=False install dnf-plugins-core rpm-build \

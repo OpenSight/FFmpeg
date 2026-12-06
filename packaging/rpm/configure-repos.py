@@ -133,15 +133,17 @@ def probe(url: str, timeout: int = PROBE_TIMEOUT) -> int:
             return int(error.code)
     except (urllib.error.URLError, OSError) as error:
         raise RepositoryError(f"repository probe failed: {url}: {error}") from error
-    # Some mirrors reject HEAD; read one byte with GET and keep the status
-    # distinction exactly as strict as the HEAD path.
+    # Some mirrors reject HEAD; read one byte with GET.  A mirror that honours
+    # the Range request answers 206, which proves the index is readable just as
+    # 200 does, so both normalize to the single "reachable" status.
     try:
         request = urllib.request.Request(
             url, method="GET", headers={"Range": "bytes=0-0"}
         )
         with urllib.request.urlopen(request, timeout=timeout) as response:
             response.read(1)
-            return int(response.status)
+            status = int(response.status)
+            return 200 if status in (200, 206) else status
     except urllib.error.HTTPError as error:
         return int(error.code)
     except (urllib.error.URLError, OSError) as error:

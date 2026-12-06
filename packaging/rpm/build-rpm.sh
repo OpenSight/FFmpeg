@@ -194,7 +194,13 @@ echo "source RPM: $srpm_file"
 target_status=not-run
 srpm_rebuild_status=not-run
 overall=0
-repo_override_args=(--mirror "$MIRROR" --vault-mirror "$VAULT_MIRROR")
+repo_override_args=()
+if [[ -n $MIRROR ]]; then
+    repo_override_args+=(--mirror "$MIRROR")
+fi
+if [[ -n $VAULT_MIRROR ]]; then
+    repo_override_args+=(--vault-mirror "$VAULT_MIRROR")
+fi
 if [[ $NO_VAULT == 1 ]]; then
     repo_override_args+=(--no-vault)
 fi
@@ -270,6 +276,11 @@ def digest(path):
 with open(lock_file, encoding="utf-8") as handle:
     lock = json.load(handle)
 
+repository_source = None
+if os.path.isfile(repository_record_path):
+    with open(repository_record_path, encoding="utf-8") as handle:
+        repository_source = json.load(handle)
+
 binary = {
     "file": os.path.basename(rpm_path),
     "nevra": qf(rpm_path, "%{NEVRA}"),
@@ -313,11 +324,8 @@ manifest = {
     },
     "build": {
         "image": base_image,
-        "mirror": mirror,
-        "repository_source": (
-            json.load(open(repository_record_path, encoding="utf-8"))
-            if os.path.isfile(repository_record_path) else None
-        ),
+        "mirror": (repository_source or {}).get("mirror") or (mirror or None),
+        "repository_source": repository_source,
         "jobs": int(jobs),
     },
     "binary_rpm": binary,

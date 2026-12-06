@@ -181,6 +181,10 @@ if python3 "$SCRIPT_DIR/configure-repos.py" --config "$SCRIPT_DIR/repos.lock.jso
     fail "a major-only AlmaLinux release was accepted"
 fi
 
+echo "== repository probe behaviour =="
+python3 -I "$SCRIPT_DIR/test-configure-repos.py" \
+    || fail "repository probe behaviour tests failed"
+
 echo "== output reservation =="
 # shellcheck source=output-dir.sh
 . "$SCRIPT_DIR/output-dir.sh"
