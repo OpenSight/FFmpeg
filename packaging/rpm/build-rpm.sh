@@ -10,7 +10,10 @@ REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
 BASE_IMAGE=${BASE_IMAGE:-quay.io/almalinuxorg/almalinux@sha256:607a7368ceaff7b76991a9d33ca489dcd6f2b699deaa65ef712d7b8d661ddcc3}
 PODMAN_ROOT=${PODMAN_ROOT:-$HOME/.local/share/containers/storage}
 PODMAN_RUNROOT=${PODMAN_RUNROOT:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/containers}
-MIRROR=${MIRROR:-https://mirrors.aliyun.com/almalinux}
+# The mirror roots come from repos.lock.json unless overridden.
+MIRROR=${MIRROR:-}
+VAULT_MIRROR=${VAULT_MIRROR:-}
+NO_VAULT=${NO_VAULT:-0}
 
 output_dir=
 source_dirs=()
@@ -30,7 +33,9 @@ usage: build-rpm.sh --output DIR [options]
                         defaults to packaging/rpm/sources and the current directory)
   --download            download missing locked sources from their locked URLs
   --jobs N              parallel compile jobs (default: nproc)
-  --mirror URL          AlmaLinux mirror (default: https://mirrors.aliyun.com/almalinux)
+  --mirror URL          override the primary AlmaLinux mirror (default: repos.lock.json)
+  --vault-mirror URL    override the AlmaLinux Vault mirror (default: repos.lock.json)
+  --no-vault            fail instead of falling back to the Vault when archived
   --skip-target-verify  skip the clean target install verification
   --skip-srpm-rebuild   skip the clean SRPM rebuild verification
   --clean-work          remove the intermediate work directory on success
@@ -44,6 +49,8 @@ while (( $# )); do
         --download) download=1; shift ;;
         --jobs) jobs=$2; shift 2 ;;
         --mirror) MIRROR=$2; shift 2 ;;
+        --vault-mirror) VAULT_MIRROR=$2; shift 2 ;;
+        --no-vault) NO_VAULT=1; shift ;;
         --skip-target-verify) skip_target_verify=1; shift ;;
         --skip-srpm-rebuild) skip_srpm_rebuild=1; shift ;;
         --clean-work) clean_work=1; shift ;;
@@ -87,7 +94,9 @@ echo "== build host =="
     printf 'podman_root: %s\n' "$PODMAN_ROOT"
     printf 'podman_runroot: %s\n' "$PODMAN_RUNROOT"
     printf 'base_image: %s\n' "$BASE_IMAGE"
-    printf 'mirror: %s\n' "$MIRROR"
+    printf 'mirror: %s\n' "${MIRROR:-<repos.lock.json>}"
+    printf 'vault_mirror: %s\n' "${VAULT_MIRROR:-<repos.lock.json>}"
+    printf 'no_vault: %s\n' "$NO_VAULT"
     printf 'jobs: %s\n' "$jobs"
     printf 'free_space:\n'
     df -h "$output_dir" /var/tmp | sed 's/^/  /'
@@ -161,7 +170,8 @@ echo "== build =="
     -v "$work_dir/sources:/sources:ro" \
     -v "$work_dir/rpmbuild:/work/rpmbuild:rw" \
     -v "$logs_dir:/logs:rw" \
-    -e "MIRROR=$MIRROR" -e "JOBS=$jobs" \
+    -e "MIRROR=$MIRROR" -e "VAULT_MIRROR=$VAULT_MIRROR" \
+    -e "NO_VAULT=$NO_VAULT" -e "JOBS=$jobs" \
     "$BASE_IMAGE" /bin/bash /packaging/container-build.sh \
     || fail "container build failed; see $logs_dir/rpmbuild.log"
 
@@ -184,10 +194,14 @@ echo "source RPM: $srpm_file"
 target_status=not-run
 srpm_rebuild_status=not-run
 overall=0
+repo_override_args=(--mirror "$MIRROR" --vault-mirror "$VAULT_MIRROR")
+if [[ $NO_VAULT == 1 ]]; then
+    repo_override_args+=(--no-vault)
+fi
 if (( ! skip_target_verify )); then
     echo "== clean target install verification =="
     if bash "$SCRIPT_DIR/verify-package.sh" --rpm "$rpm_file" --srpm "$srpm_file" \
-        --mirror "$MIRROR" --log "$logs_dir/verify-package.log"; then
+        "${repo_override_args[@]}" --log "$logs_dir/verify-package.log"; then
         target_status=passed
     else
         target_status=failed
@@ -197,7 +211,7 @@ fi
 if (( ! skip_srpm_rebuild )); then
     echo "== clean SRPM rebuild verification =="
     if bash "$SCRIPT_DIR/verify-srpm.sh" --srpm "$srpm_file" --rpm "$rpm_file" \
-        --work-dir "$work_dir/srpm-rebuild" --jobs "$jobs" --mirror "$MIRROR" \
+        --work-dir "$work_dir/srpm-rebuild" --jobs "$jobs" "${repo_override_args[@]}" \
         --log "$logs_dir/verify-srpm.log"; then
         srpm_rebuild_status=passed
     else
@@ -213,7 +227,7 @@ echo "== artifact manifest =="
 )
 python3 - "$output_dir" "$rpm_file" "$srpm_file" "$srpm_rebuild_status" \
     "$target_status" "$overall" "$BASE_IMAGE" "$MIRROR" "$jobs" "$lock_file" \
-    "$logs_dir" <<'PY'
+    "$logs_dir" "$logs_dir/repository-source.json" <<'PY'
 import hashlib
 import json
 import os
@@ -221,7 +235,8 @@ import subprocess
 import sys
 
 (output_dir, rpm_path, srpm_path, rebuild_status, target_status, overall,
- base_image, mirror, jobs, lock_file, logs_dir) = sys.argv[1:]
+ base_image, mirror, jobs, lock_file, logs_dir,
+ repository_record_path) = sys.argv[1:]
 
 
 def qf(path, fmt):
@@ -299,6 +314,10 @@ manifest = {
     "build": {
         "image": base_image,
         "mirror": mirror,
+        "repository_source": (
+            json.load(open(repository_record_path, encoding="utf-8"))
+            if os.path.isfile(repository_record_path) else None
+        ),
         "jobs": int(jobs),
     },
     "binary_rpm": binary,

@@ -11,15 +11,19 @@ PODMAN_RUNROOT=${PODMAN_RUNROOT:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/containe
 rpm_path=
 srpm_path=
 log_file=
-mirror=${MIRROR:-https://mirrors.aliyun.com/almalinux}
+mirror=${MIRROR:-}
+vault_mirror=${VAULT_MIRROR:-}
+no_vault=${NO_VAULT:-0}
 while (( $# )); do
     case "$1" in
         --rpm) rpm_path=$2; shift 2 ;;
         --srpm) srpm_path=$2; shift 2 ;;
         --mirror) mirror=$2; shift 2 ;;
+        --vault-mirror) vault_mirror=$2; shift 2 ;;
+        --no-vault) no_vault=1; shift ;;
         --log) log_file=$2; shift 2 ;;
         -h|--help)
-            echo "usage: $0 --rpm FILE --srpm FILE [--mirror URL] [--log FILE]"
+            echo "usage: $0 --rpm FILE --srpm FILE [--mirror URL] [--vault-mirror URL] [--no-vault] [--log FILE]"
             exit 0
             ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
@@ -192,7 +196,7 @@ grep -q 'libavcodec\.so\.[0-9]*' <<<"$ffmpeg_dynamic" \
 echo "== isolated install =="
 "${podman_cmd[@]}" run --rm --platform linux/amd64/v2 --network=host \
     --security-opt label=disable \
-    -e "MIRROR=$mirror" \
+    -e "MIRROR=$mirror" -e "VAULT_MIRROR=$vault_mirror" -e "NO_VAULT=$no_vault" \
     -v "$(cd -- "$(dirname -- "$rpm_path")" && pwd):/rpms:ro" \
     -v "$SCRIPT_DIR:/packaging:ro" \
     "$BASE_IMAGE" /bin/bash /packaging/verify-installed.sh "/rpms/$(basename "$rpm_path")"

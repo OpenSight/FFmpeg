@@ -103,8 +103,9 @@ enabled=1
 gpgcheck=1
 EOF
 
-python3 "$SCRIPT_DIR/configure-repos.py" --root "$fake_root" \
-    --mirror https://mirrors.aliyun.com/almalinux --no-verify >/dev/null
+python3 "$SCRIPT_DIR/configure-repos.py" --config "$SCRIPT_DIR/repos.lock.json" \
+    --root "$fake_root" --mirror https://mirrors.aliyun.com/almalinux \
+    --no-verify >/dev/null
 
 python3 - "$fake_root" <<'PY'
 import configparser
@@ -128,7 +129,7 @@ assert baseos["baseos"]["countme"] == "0"
 assert baseos["baseos"]["enabled"] == "1"
 assert baseos["baseos-debuginfo"]["enabled"] == "0"
 crb = sections("almalinux-crb.repo")
-assert crb["crb"]["enabled"] == "1"
+assert crb["crb"]["enabled"] == "0"
 assert crb["crb"]["baseurl"] == \
     "https://mirrors.aliyun.com/almalinux/10.2/CRB/x86_64_v2/os/"
 highavailability = sections("almalinux-highavailability.repo")
@@ -136,9 +137,48 @@ assert highavailability["highavailability"]["enabled"] == "0"
 assert sections("epel.repo")["epel"]["enabled"] == "0"
 PY
 
-if python3 "$SCRIPT_DIR/configure-repos.py" --root "$fake_root" \
-    --mirror http://mirrors.aliyun.com/almalinux --no-verify >/dev/null 2>&1; then
+python3 "$SCRIPT_DIR/configure-repos.py" --config "$SCRIPT_DIR/repos.lock.json" \
+    --root "$fake_root" --mirror https://mirrors.aliyun.com/almalinux \
+    --no-verify --enable-crb >/dev/null
+python3 - "$fake_root" <<'PY'
+import configparser
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+config = configparser.ConfigParser(interpolation=None, strict=False)
+config.read(root / "etc/yum.repos.d/almalinux-crb.repo")
+assert config["crb"]["enabled"] == "1"
+PY
+python3 "$SCRIPT_DIR/configure-repos.py" --config "$SCRIPT_DIR/repos.lock.json" \
+    --root "$fake_root" --mirror https://mirrors.aliyun.com/almalinux \
+    --no-verify >/dev/null
+
+python3 "$SCRIPT_DIR/configure-repos.py" --config "$SCRIPT_DIR/repos.lock.json" \
+    --root "$fake_root" --mirror https://mirrors.aliyun.com/almalinux \
+    --no-verify --record "$tmp_dir/record-a.json" >/dev/null
+python3 "$SCRIPT_DIR/configure-repos.py" --config "$SCRIPT_DIR/repos.lock.json" \
+    --root "$fake_root" --mirror https://mirrors.aliyun.com/almalinux \
+    --no-verify --record "$tmp_dir/record-b.json" >/dev/null
+cmp -s "$tmp_dir/record-a.json" "$tmp_dir/record-b.json" \
+    || fail "the source record is not deterministic"
+
+if python3 "$SCRIPT_DIR/configure-repos.py" --config "$SCRIPT_DIR/repos.lock.json" \
+    --root "$fake_root" --mirror http://mirrors.aliyun.com/almalinux \
+    --no-verify >/dev/null 2>&1; then
     fail "non-HTTPS mirror was accepted"
+fi
+
+major_root="$tmp_dir/major-root"
+mkdir -p "$major_root/etc/yum.repos.d"
+cat > "$major_root/etc/os-release" <<'EOF'
+ID="almalinux"
+VERSION_ID="10"
+EOF
+if python3 "$SCRIPT_DIR/configure-repos.py" --config "$SCRIPT_DIR/repos.lock.json" \
+    --root "$major_root" --mirror https://mirrors.aliyun.com/almalinux \
+    --no-verify >/dev/null 2>&1; then
+    fail "a major-only AlmaLinux release was accepted"
 fi
 
 echo "== output reservation =="

@@ -114,13 +114,17 @@ overwrite another build's evidence; a failed run must be retried with a new
 packaging/rpm/build-rpm.sh \
   --output "$PWD/artifacts/ffmpeg-$(date -u +%Y%m%dT%H%M%SZ)" \
   --sources /path/to/locked-sources \
-  --mirror https://mirrors.aliyun.com/almalinux \
   --jobs "$(nproc)"
 ```
 
 Use `--download` instead of `--sources` to fetch the locked archives from
-their recorded URLs.  `--mirror` is propagated to the build container and to
-both verification containers (target install and SRPM rebuild).
+their recorded URLs.  The mirror roots come from `packaging/rpm/repos.lock.json`;
+if AlmaLinux 10.2 is archived, the primary mirror's HTTP 404 automatically
+falls back to the Aliyun Vault with a warning.  `--mirror` and
+`--vault-mirror` override either root, and `--no-vault` fails instead of
+falling back.  The overrides are propagated to the build container and to both
+verification containers (target install and SRPM rebuild).  The deterministic
+repository source is recorded in `build-info.json`.
 
 The entry point:
 
@@ -196,7 +200,8 @@ podman run --rm --platform linux/amd64/v2 --network=host \
   -v "$PWD":/src:ro -v /tmp/rebuild:/out \
   quay.io/almalinuxorg/almalinux@sha256:607a7368ceaff7b76991a9d33ca489dcd6f2b699deaa65ef712d7b8d661ddcc3 \
   /bin/bash -c '
-    python3 /src/packaging/rpm/configure-repos.py &&
+    python3 /src/packaging/rpm/configure-repos.py \
+      --config /src/packaging/rpm/repos.lock.json &&
     dnf -y install dnf-plugins-core rpm-build &&
     dnf -y --enablerepo=crb builddep /src/opensight-ffmpeg-8.0-1.1.20261125.el10.src.rpm &&
     rpmbuild --rebuild --target x86_64_v2-linux \
@@ -219,5 +224,6 @@ network and no source archives.
   appliance, or qualify VAAPI on Intel hardware; those remain the consumer and
   release-verification steps from issue #111.
 - The package is not GPG-signed.
-- The pilot uses the public Aliyun mirror for build dependencies.  A fully
-  offline rebuild needs a mirrored DNF cache.
+- The pilot uses the public Aliyun mirror (or its Vault for an archived minor
+  release) for build dependencies.  A fully offline rebuild needs a mirrored
+  DNF cache.

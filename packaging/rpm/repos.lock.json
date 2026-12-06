@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "arch": "x86_64_v2",
+  "almalinux": {
+    "primary_mirror": "https://mirrors.aliyun.com/almalinux",
+    "vault_mirror": "https://mirrors.aliyun.com/almalinux-vault",
+    "repositories": {
+      "baseos": "BaseOS",
+      "appstream": "AppStream",
+      "crb": "CRB",
+      "extras": "extras"
+    }
+  }
+}
