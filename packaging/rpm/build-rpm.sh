@@ -175,21 +175,33 @@ echo "== build =="
     "$BASE_IMAGE" /bin/bash /packaging/container-build.sh \
     || fail "container build failed; see $logs_dir/rpmbuild.log"
 
-mapfile -t rpm_built_list < <(find "$work_dir/rpmbuild/RPMS" -type f -name 'opensight-ffmpeg-*.rpm' ! -name '*.src.rpm')
+mapfile -t rpm_built_list < <(find "$work_dir/rpmbuild/RPMS" -type f -name 'opensight-ffmpeg*.rpm' ! -name '*.src.rpm')
 mapfile -t srpm_built_list < <(find "$work_dir/rpmbuild/SRPMS" -type f -name 'opensight-ffmpeg-*.src.rpm')
-[[ ${#rpm_built_list[@]} -eq 1 ]] || fail "expected one binary RPM, found ${#rpm_built_list[@]}"
+[[ ${#rpm_built_list[@]} -eq 2 ]] \
+    || fail "expected the runtime and devel binary RPMs, found ${#rpm_built_list[@]}"
 [[ ${#srpm_built_list[@]} -eq 1 ]] || fail "expected one source RPM, found ${#srpm_built_list[@]}"
-rpm_built=${rpm_built_list[0]}
+rpm_built=
+devel_rpm_built=
+for built in "${rpm_built_list[@]}"; do
+    case $(rpm -qp --qf '%{NAME}' "$built") in
+        opensight-ffmpeg) rpm_built=$built ;;
+        opensight-ffmpeg-devel) devel_rpm_built=$built ;;
+        *) fail "unexpected built package: $built" ;;
+    esac
+done
+[[ -n $rpm_built && -n $devel_rpm_built ]] || fail "the built RPM set is incomplete"
 srpm_built=${srpm_built_list[0]}
-for built in "$rpm_built" "$srpm_built"; do
+for built in "$rpm_built" "$devel_rpm_built" "$srpm_built"; do
     target="$output_dir/$(basename "$built")"
     [[ ! -e $target ]] || fail "refusing to overwrite existing artifact: $target"
     cp -f "$built" "$target"
 done
 rpm_file="$output_dir/$(basename "$rpm_built")"
+devel_rpm_file="$output_dir/$(basename "$devel_rpm_built")"
 srpm_file="$output_dir/$(basename "$srpm_built")"
-echo "binary RPM: $rpm_file"
-echo "source RPM: $srpm_file"
+echo "binary RPM:       $rpm_file"
+echo "binary devel RPM: $devel_rpm_file"
+echo "source RPM:       $srpm_file"
 
 target_status=not-run
 srpm_rebuild_status=not-run
@@ -206,7 +218,8 @@ if [[ $NO_VAULT == 1 ]]; then
 fi
 if (( ! skip_target_verify )); then
     echo "== clean target install verification =="
-    if bash "$SCRIPT_DIR/verify-package.sh" --rpm "$rpm_file" --srpm "$srpm_file" \
+    if bash "$SCRIPT_DIR/verify-package.sh" --rpm "$rpm_file" \
+        --devel-rpm "$devel_rpm_file" --srpm "$srpm_file" \
         "${repo_override_args[@]}" --log "$logs_dir/verify-package.log"; then
         target_status=passed
     else
@@ -217,6 +230,7 @@ fi
 if (( ! skip_srpm_rebuild )); then
     echo "== clean SRPM rebuild verification =="
     if bash "$SCRIPT_DIR/verify-srpm.sh" --srpm "$srpm_file" --rpm "$rpm_file" \
+        --devel-rpm "$devel_rpm_file" \
         --work-dir "$work_dir/srpm-rebuild" --jobs "$jobs" "${repo_override_args[@]}" \
         --log "$logs_dir/verify-srpm.log"; then
         srpm_rebuild_status=passed
@@ -229,9 +243,10 @@ fi
 echo "== artifact manifest =="
 (
     cd "$output_dir"
-    sha256sum "$(basename "$rpm_file")" "$(basename "$srpm_file")" > SHA256SUMS
+    sha256sum "$(basename "$rpm_file")" "$(basename "$devel_rpm_file")" \
+        "$(basename "$srpm_file")" > SHA256SUMS
 )
-python3 - "$output_dir" "$rpm_file" "$srpm_file" "$srpm_rebuild_status" \
+python3 - "$output_dir" "$rpm_file" "$devel_rpm_file" "$srpm_file" "$srpm_rebuild_status" \
     "$target_status" "$overall" "$BASE_IMAGE" "$MIRROR" "$jobs" "$lock_file" \
     "$logs_dir" "$logs_dir/repository-source.json" <<'PY'
 import hashlib
@@ -240,8 +255,8 @@ import os
 import subprocess
 import sys
 
-(output_dir, rpm_path, srpm_path, rebuild_status, target_status, overall,
- base_image, mirror, jobs, lock_file, logs_dir,
+(output_dir, rpm_path, devel_rpm_path, srpm_path, rebuild_status, target_status,
+ overall, base_image, mirror, jobs, lock_file, logs_dir,
  repository_record_path) = sys.argv[1:]
 
 
@@ -294,6 +309,19 @@ binary = {
     "provides": sorted(query(rpm_path, "--provides")),
     "conflicts": sorted(query(rpm_path, "--conflicts")),
 }
+devel = {
+    "file": os.path.basename(devel_rpm_path),
+    "nevra": qf(devel_rpm_path, "%{NEVRA}"),
+    "arch": qf(devel_rpm_path, "%{ARCH}"),
+    "release": qf(devel_rpm_path, "%{RELEASE}"),
+    "license": qf(devel_rpm_path, "%{LICENSE}"),
+    "sha256": digest(devel_rpm_path),
+    "size_bytes": os.path.getsize(devel_rpm_path),
+    "files": filelist(devel_rpm_path),
+    "requires": sorted(query(devel_rpm_path, "--requires")),
+    "provides": sorted(query(devel_rpm_path, "--provides")),
+    "conflicts": sorted(query(devel_rpm_path, "--conflicts")),
+}
 source = {
     "file": os.path.basename(srpm_path),
     "nevra": qf(srpm_path, "%{NEVRA}"),
@@ -304,7 +332,7 @@ source = {
 }
 release_parts = binary["release"].split(".")
 manifest = {
-    "issue": "OpenSight/home-repo#13",
+    "issue": "OpenSight/home-repo#59",
     "repository": "OpenSight/FFmpeg",
     "pilot": "AlmaLinux 10.2 x86_64_v2 bootc appliance",
     "source_baseline": lock.get("source_baseline"),
@@ -329,10 +357,12 @@ manifest = {
         "jobs": int(jobs),
     },
     "binary_rpm": binary,
+    "devel_rpm": devel,
     "source_rpm": source,
     "oss_keys": {
         "prefix": "software/ffmpeg-rpm",
         "runtime_rpm": f"software/ffmpeg-rpm/{binary['file']}",
+        "devel_rpm": f"software/ffmpeg-rpm/{devel['file']}",
     },
     "local_artifacts": {
         "source_rpm": source["file"],
@@ -373,9 +403,12 @@ lines = [
     "",
     f"- Issue: {manifest['issue']}",
     f"- Repository: {manifest['repository']}",
-    f"- Binary RPM: `{binary['nevra']}`",
-    f"- Binary SHA-256: `{binary['sha256']}`",
-    f"- Binary size: {binary['size_bytes']} bytes",
+    f"- Runtime RPM: `{binary['nevra']}`",
+    f"- Runtime SHA-256: `{binary['sha256']}`",
+    f"- Runtime size: {binary['size_bytes']} bytes",
+    f"- Devel RPM: `{devel['nevra']}`",
+    f"- Devel SHA-256: `{devel['sha256']}`",
+    f"- Devel size: {devel['size_bytes']} bytes",
     f"- Source RPM (local): `{source['file']}`",
     f"- Source RPM SHA-256: `{source['sha256']}`",
     f"- Source RPM size: {source['size_bytes']} bytes",
@@ -399,20 +432,22 @@ for name, entry in lock["sources"].items():
     )
 lines += [
     "",
-    "## Hangzhou OSS runtime key",
+    "## Hangzhou OSS keys",
     "",
     f"- `{manifest['oss_keys']['runtime_rpm']}`",
+    f"- `{manifest['oss_keys']['devel_rpm']}`",
     "",
-    "The key is the package family prefix followed directly by the actual RPM",
+    "Each key is the package family prefix followed directly by the actual RPM",
     "basename. The basename carries the RPM header NEVRA, so the published",
     "file name, size, SHA-256 and header identify the same bytes.",
     "",
     "## Corresponding source",
     "",
-    "The runtime package is built from the published source archives listed",
-    "above and from `sources.lock.json` plus `verify-sources.py` inside the",
-    "source RPM. Those archive URLs and checksums are unchanged by this",
-    "release, so no new source publication is required.",
+    "The runtime and devel packages are built from the published source",
+    "archives listed above and from `sources.lock.json` plus",
+    "`verify-sources.py` inside the source RPM. Those archive URLs and",
+    "checksums are unchanged by this release, so no new source publication is",
+    "required.",
     "",
     "The source RPM is retained locally for rebuild and handoff:",
     "",
@@ -421,8 +456,8 @@ lines += [
     "",
     "## Notes",
     "",
-    "The runtime RPM upload is deferred to the manager-coordinated delivery",
-    "phase. The source RPM is not published.",
+    "The runtime and devel RPM uploads are deferred to the manager-coordinated",
+    "delivery phase. The source RPM is not published.",
 ]
 with open(os.path.join(output_dir, "PACKAGE-MANIFEST.md"), "w", encoding="utf-8") as handle:
     handle.write("\n".join(lines) + "\n")

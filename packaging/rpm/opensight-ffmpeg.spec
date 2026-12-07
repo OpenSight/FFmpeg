@@ -1,5 +1,6 @@
 %global source_commit e21d6902a5c4c4e4206b38fb61dd98a0294f7b5e
 %global source_short  e21d6902a5
+%global x265_version  4.1
 %global private_prefix %{_prefix}/lib/opensight/ffmpeg
 %global opensight_cflags -O2 -march=x86-64-v2 -mtune=generic
 
@@ -12,8 +13,8 @@
 #   change that needs a new build of the same source;
 # - the release date is a controlled UTC YYYYMMDD input reused by rebuilds.
 %global opensight_source_revision    1
-%global opensight_packaging_revision 1
-%global opensight_release_date       20261125
+%global opensight_packaging_revision 2
+%global opensight_release_date       20261207
 
 # The appliance invokes the binaries through their private RPATH.  The
 # packaged libraries are intentionally outside the system loader paths.
@@ -47,7 +48,7 @@ ExclusiveArch:  x86_64_v2
 Conflicts:      ffmpeg
 Conflicts:      ffmpeg-free
 Provides:       bundled(x264) = b35605ac
-Provides:       bundled(x265) = 4.1
+Provides:       bundled(x265) = %{x265_version}
 
 BuildRequires:  gcc gcc-c++ make cmake nasm perl tar unzip bzip2 xz
 BuildRequires:  pkgconf-pkg-config diffutils findutils python3 binutils
@@ -63,6 +64,22 @@ The ffmpeg and ffprobe executables and their private shared libraries are
 installed under %{private_prefix} and exported through /usr/bin.  The private
 libraries are deliberately not registered with the system dynamic loader, so
 they cannot satisfy unrelated distribution package dependencies.
+
+%package devel
+Summary:        Development files for OpenSight FFmpeg, x264 and x265
+Requires:       opensight-ffmpeg = %{version}-%{release}
+
+%description devel
+Headers, unversioned linker symlinks and pkg-config metadata for the private
+OpenSight FFmpeg 8.0 build, including the bundled x264 and x265 codecs, for
+building downstream components against the exact stack used by the LVR
+appliance.
+
+The package is strictly locked to the matching opensight-ffmpeg runtime
+release.  It ships libavcodec, libavformat, libavfilter, libavutil,
+libswresample, libswscale, x264 and x265 development files, but keeps them
+under %{private_prefix} so they cannot satisfy or pollute the distribution
+package set.
 
 %prep
 python3 %{SOURCE4} --lock %{SOURCE3} --source-dir %{_sourcedir}
@@ -169,16 +186,72 @@ pushd ffmpeg-src/FFmpeg-ffmpeg_ivr_8.0
 make install DESTDIR=%{buildroot}
 popd
 
-install -d %{buildroot}%{private_prefix}/bin %{buildroot}%{private_prefix}/lib
+install -d %{buildroot}%{private_prefix}/bin %{buildroot}%{private_prefix}/lib \
+    %{buildroot}%{private_prefix}/include %{buildroot}%{private_prefix}/lib/pkgconfig
 cp -a %{_builddir}/stage%{private_prefix}/lib/libx264.so* %{buildroot}%{private_prefix}/lib/
 cp -a %{_builddir}/stage%{private_prefix}/lib/libx265.so* %{buildroot}%{private_prefix}/lib/
+# The codecs were installed into the build-time staging prefix; carry their
+# development files into the package buildroot alongside the FFmpeg ones.
+cp -a %{_builddir}/stage%{private_prefix}/include/. %{buildroot}%{private_prefix}/include/
+cp -a %{_builddir}/stage%{private_prefix}/lib/pkgconfig/. %{buildroot}%{private_prefix}/lib/pkgconfig/
 
-# Only the runtime payload is packaged; headers, pkg-config files, static
-# archives and documentation belong to no shipped subpackage.
-rm -rf %{buildroot}%{private_prefix}/include
-rm -rf %{buildroot}%{private_prefix}/lib/pkgconfig
+# The development closure is shipped in the -devel subpackage.  The runtime
+# package owns only versioned SONAME files; the unversioned linker symlinks,
+# public headers and pkg-config metadata belong to -devel.
+#
+# libavdevice is an executable-internal dependency.  The downstream closure
+# this package serves (gst-libav, x264, x265) consumes exactly the eight
+# modules below, so the avdevice development files are not shipped and would
+# otherwise be unpackaged.
+rm -rf %{buildroot}%{private_prefix}/include/libavdevice
+rm -f %{buildroot}%{private_prefix}/lib/pkgconfig/libavdevice.pc
+rm -f %{buildroot}%{private_prefix}/lib/libavdevice.so
 rm -rf %{buildroot}%{private_prefix}/share
 find %{buildroot}%{private_prefix} -type f -name '*.a' -delete
+
+# FFmpeg's configure ran pkg-config with PKG_CONFIG_SYSROOT_DIR pointed at the
+# staging tree, so libav*.pc record the staging -L paths in Libs.private.
+# Rewrite them to the installed locations; the staging prefix itself was only
+# needed to link the build.
+for pc in %{buildroot}%{private_prefix}/lib/pkgconfig/*.pc; do
+    sed -i "s|%{_builddir}/stage||g" "$pc"
+done
+
+# x265 generates its .pc Version from git unless the release tarball carries
+# x265Version.txt, which the build environment does not read without git.
+# Record the locked source version so pkg-config consumers see a usable
+# version instead of an empty field.
+x265_pc=%{buildroot}%{private_prefix}/lib/pkgconfig/x265.pc
+if ! grep -Eq '^Version:[[:space:]]*[^[:space:]]' "$x265_pc"; then
+    sed -i "s/^Version:.*/Version: %{x265_version}/" "$x265_pc"
+fi
+
+# Guard the devel contract: exactly eight pkg-config modules and eight
+# unversioned linker symlinks, with no staging path in the metadata.
+devel_pc_dir=%{buildroot}%{private_prefix}/lib/pkgconfig
+devel_lib_dir=%{buildroot}%{private_prefix}/lib
+for module in libavcodec libavformat libavfilter libavutil \
+    libswresample libswscale x264 x265; do
+    test -f "$devel_pc_dir/$module.pc"
+    if grep -Eq '%{_builddir}|/work/|/tmp/|/stage/' "$devel_pc_dir/$module.pc"; then
+        echo "build path leaked into $module.pc" >&2
+        exit 1
+    fi
+    grep -q "^prefix=%{private_prefix}$" "$devel_pc_dir/$module.pc"
+    grep -Eq '^Version:[[:space:]]*[^[:space:]]' "$devel_pc_dir/$module.pc"
+done
+for library in libavcodec libavformat libavfilter libavutil \
+    libswresample libswscale libx264 libx265; do
+    test -L "$devel_lib_dir/$library.so"
+done
+test "$(find "$devel_pc_dir" -maxdepth 1 -name '*.pc' | wc -l)" -eq 8
+test "$(find "$devel_lib_dir" -maxdepth 1 -type l -name '*.so' | wc -l)" -eq 8
+for header in libavcodec libavfilter libavformat libavutil libswresample libswscale; do
+    test -d "%{buildroot}%{private_prefix}/include/$header"
+done
+for header in x264.h x264_config.h x265.h x265_config.h; do
+    test -f "%{buildroot}%{private_prefix}/include/$header"
+done
 
 install -d %{buildroot}%{_bindir}
 ln -s %{private_prefix}/bin/ffmpeg %{buildroot}%{_bindir}/ffmpeg
@@ -229,15 +302,16 @@ unset LD_LIBRARY_PATH
 %dir %{private_prefix}/lib
 %{private_prefix}/bin/ffmpeg
 %{private_prefix}/bin/ffprobe
-%{private_prefix}/lib/libavcodec.so*
-%{private_prefix}/lib/libavdevice.so*
-%{private_prefix}/lib/libavfilter.so*
-%{private_prefix}/lib/libavformat.so*
-%{private_prefix}/lib/libavutil.so*
-%{private_prefix}/lib/libswresample.so*
-%{private_prefix}/lib/libswscale.so*
-%{private_prefix}/lib/libx264.so*
-%{private_prefix}/lib/libx265.so*
+# The runtime owns only versioned SONAME files and their major links.
+%{private_prefix}/lib/libavcodec.so.*
+%{private_prefix}/lib/libavdevice.so.*
+%{private_prefix}/lib/libavfilter.so.*
+%{private_prefix}/lib/libavformat.so.*
+%{private_prefix}/lib/libavutil.so.*
+%{private_prefix}/lib/libswresample.so.*
+%{private_prefix}/lib/libswscale.so.*
+%{private_prefix}/lib/libx264.so.*
+%{private_prefix}/lib/libx265.so.*
 %{_bindir}/ffmpeg
 %{_bindir}/ffprobe
 %license %{_licensedir}/opensight-ffmpeg/COPYING.GPLv2
@@ -248,7 +322,51 @@ unset LD_LIBRARY_PATH
 %license %{_licensedir}/opensight-ffmpeg/COPYING.x264
 %license %{_licensedir}/opensight-ffmpeg/COPYING.x265
 
+%files devel
+%defattr(-,root,root,-)
+%dir %{private_prefix}/include
+%dir %{private_prefix}/include/libavcodec
+%dir %{private_prefix}/include/libavfilter
+%dir %{private_prefix}/include/libavformat
+%dir %{private_prefix}/include/libavutil
+%dir %{private_prefix}/include/libswresample
+%dir %{private_prefix}/include/libswscale
+%{private_prefix}/include/libavcodec/*
+%{private_prefix}/include/libavfilter/*
+%{private_prefix}/include/libavformat/*
+%{private_prefix}/include/libavutil/*
+%{private_prefix}/include/libswresample/*
+%{private_prefix}/include/libswscale/*
+%{private_prefix}/include/x264.h
+%{private_prefix}/include/x264_config.h
+%{private_prefix}/include/x265.h
+%{private_prefix}/include/x265_config.h
+%dir %{private_prefix}/lib/pkgconfig
+%{private_prefix}/lib/pkgconfig/libavcodec.pc
+%{private_prefix}/lib/pkgconfig/libavfilter.pc
+%{private_prefix}/lib/pkgconfig/libavformat.pc
+%{private_prefix}/lib/pkgconfig/libavutil.pc
+%{private_prefix}/lib/pkgconfig/libswresample.pc
+%{private_prefix}/lib/pkgconfig/libswscale.pc
+%{private_prefix}/lib/pkgconfig/x264.pc
+%{private_prefix}/lib/pkgconfig/x265.pc
+# Unversioned linker symlinks; the versioned targets stay in the runtime.
+%{private_prefix}/lib/libavcodec.so
+%{private_prefix}/lib/libavfilter.so
+%{private_prefix}/lib/libavformat.so
+%{private_prefix}/lib/libavutil.so
+%{private_prefix}/lib/libswresample.so
+%{private_prefix}/lib/libswscale.so
+%{private_prefix}/lib/libx264.so
+%{private_prefix}/lib/libx265.so
+
 %changelog
+* Mon Dec 07 2026 OpenSight <opensource@opensight.cn> - 8.0-1.2.20261207
+- Add the opensight-ffmpeg-devel subpackage with public headers, unversioned
+  linker symlinks and the eight pkg-config modules, strictly version-locked
+  to the runtime package. The runtime package now owns only versioned *.so.*
+  SONAME files.
+
 * Wed Nov 25 2026 OpenSight <opensource@opensight.cn> - 8.0-1.1.20261125
 - Adopt the shared OpenSight RPM release inputs and flat OSS runtime key.
   The packaged source remains ffmpeg_ivr_8.0 at e21d6902a5.
