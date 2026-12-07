@@ -33,9 +33,9 @@ The devel RPM installs, all under `/usr/lib/opensight/ffmpeg`:
 
 | Path | Purpose |
 | --- | --- |
-| `include/libav{codec,filter,format,util,swresample,swscale}/` | public FFmpeg headers |
+| `include/libav{codec,filter,format,util}/`, `include/libsw{resample,scale}/` | public FFmpeg headers |
 | `include/{x264,x264_config,x265,x265_config}.h` | bundled codec headers |
-| `lib/libav{codec,format,filter,util,swresample,swscale}.so`, `lib/libx{264,265}.so` | unversioned linker symlinks |
+| `lib/libav{codec,format,filter,util}.so`, `lib/libsw{resample,scale}.so`, `lib/libx{264,265}.so` | unversioned linker symlinks |
 | `lib/pkgconfig/{libavcodec,libavformat,libavfilter,libavutil,libswresample,libswscale,x264,x265}.pc` | isolated pkg-config modules |
 
 `opensight-ffmpeg-devel` declares

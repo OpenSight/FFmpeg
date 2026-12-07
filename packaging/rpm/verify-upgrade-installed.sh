@@ -26,6 +26,16 @@ private_lib=/usr/lib/opensight/ffmpeg/lib
 devel_lib_symlinks=(libavcodec.so libavformat.so libavfilter.so libavutil.so \
     libswresample.so libswscale.so libx264.so libx265.so)
 
+# Derive the expected releases from the package headers under test instead of
+# hardcoding a released build.
+old_vr=$(rpm -qp --qf '%{VERSION}-%{RELEASE}' "$old_rpm")
+new_vr=$(rpm -qp --qf '%{VERSION}-%{RELEASE}' "$new_rpm")
+devel_vr=$(rpm -qp --qf '%{VERSION}-%{RELEASE}' "$devel_rpm")
+[[ $old_vr != "$new_vr" ]] \
+    || fail "the candidate runtime ($new_vr) does not upgrade the released one"
+[[ $devel_vr == "$new_vr" ]] \
+    || fail "devel candidate $devel_vr does not match runtime candidate $new_vr"
+
 repo_args=(--config "$REPO_CONFIG" --record /tmp/repository-source.json)
 [[ -n $MIRROR ]] && repo_args+=(--mirror "$MIRROR")
 [[ -n $VAULT_MIRROR ]] && repo_args+=(--vault-mirror "$VAULT_MIRROR")
@@ -34,9 +44,9 @@ python3 /packaging/configure-repos.py "${repo_args[@]}"
 
 echo "== install the released runtime =="
 dnf -y --setopt=install_weak_deps=False install "$old_rpm"
-old_release=$(rpm -q --qf '%{VERSION}-%{RELEASE}' opensight-ffmpeg)
-[[ $old_release == 8.0-1.1.20261125.el10 ]] \
-    || fail "unexpected old runtime release: $old_release"
+installed_old_vr=$(rpm -q --qf '%{VERSION}-%{RELEASE}' opensight-ffmpeg)
+[[ $installed_old_vr == "$old_vr" ]] \
+    || fail "unexpected old runtime release: $installed_old_vr (expected $old_vr)"
 # The released runtime owned the unversioned linker symlinks.
 old_owner=$(rpm -q --qf '%{NAME}' -f "$private_lib/libavcodec.so")
 [[ $old_owner == opensight-ffmpeg ]] \
@@ -47,11 +57,12 @@ if dnf -y --setopt=install_weak_deps=False install "$devel_rpm" \
     >/tmp/devel-alone.log 2>&1; then
     fail "opensight-ffmpeg-devel installed against the old runtime"
 fi
-grep -Eq 'opensight-ffmpeg' /tmp/devel-alone.log \
-    || { cat /tmp/devel-alone.log >&2; fail "devel-alone failure is not the version pin"; }
+pin_failure="nothing provides opensight-ffmpeg = $new_vr"
+grep -Fq "$pin_failure" /tmp/devel-alone.log \
+    || { cat /tmp/devel-alone.log >&2; fail "devel-alone failure is not the strict version pin"; }
 echo "devel-alone failure matched the strict runtime pin:"
-grep -E 'opensight-ffmpeg|Problem|nothing provides' /tmp/devel-alone.log | head -n 5 || true
-[[ $(rpm -q --qf '%{VERSION}-%{RELEASE}' opensight-ffmpeg) == "$old_release" ]] \
+grep -F "$pin_failure" /tmp/devel-alone.log | head -n 5 || true
+[[ $(rpm -q --qf '%{VERSION}-%{RELEASE}' opensight-ffmpeg) == "$old_vr" ]] \
     || fail "the failed devel install changed the runtime"
 if rpm -q opensight-ffmpeg-devel >/dev/null 2>&1; then
     fail "opensight-ffmpeg-devel was partially installed"
@@ -61,9 +72,11 @@ echo "== upgrade runtime and co-install devel in one transaction =="
 dnf -y --setopt=install_weak_deps=False install "$new_rpm" "$devel_rpm"
 new_release=$(rpm -q --qf '%{VERSION}-%{RELEASE}' opensight-ffmpeg)
 devel_release=$(rpm -q --qf '%{VERSION}-%{RELEASE}' opensight-ffmpeg-devel)
+[[ $new_release == "$new_vr" ]] \
+    || fail "installed runtime $new_release differs from candidate $new_vr"
 [[ $new_release == "$devel_release" ]] \
     || fail "runtime and devel releases differ: $new_release / $devel_release"
-[[ $new_release != "$old_release" ]] || fail "runtime was not upgraded"
+[[ $new_release != "$old_vr" ]] || fail "runtime was not upgraded"
 grep -qx "opensight-ffmpeg = $new_release" \
     <<<"$(rpm -q --requires opensight-ffmpeg-devel)" \
     || fail "devel does not pin the upgraded runtime"
@@ -75,6 +88,10 @@ for symlink in "${devel_lib_symlinks[@]}"; do
     [[ $(rpm -q --qf '%{NAME}' -f "$private_lib/$symlink") == opensight-ffmpeg-devel ]] \
         || fail "$symlink is not owned by the devel package"
 done
+# The old runtime shipped an unversioned libavdevice.so; the split removes it
+# and the devel package intentionally does not claim it.
+[[ ! -e "$private_lib/libavdevice.so" ]] \
+    || fail "the removed unversioned libavdevice.so is still installed"
 for library in libavcodec libavdevice libavfilter libavformat libavutil \
     libswresample libswscale libx264 libx265; do
     match=
@@ -95,4 +112,4 @@ done
 rpm -V opensight-ffmpeg || fail "rpm -V reported runtime modifications"
 rpm -V opensight-ffmpeg-devel || fail "rpm -V reported devel modifications"
 
-echo "upgrade verification passed: $old_release -> $new_release with opensight-ffmpeg-devel"
+echo "upgrade verification passed: $old_vr -> $new_vr with opensight-ffmpeg-devel"

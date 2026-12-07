@@ -85,7 +85,7 @@ for header in "${devel_codec_headers[@]}"; do
         || fail "$private_include/$header is not owned by opensight-ffmpeg-devel"
 done
 for symlink in "${devel_lib_symlinks[@]}"; do
-    [[ $(readlink "$private_lib/$symlink") =~ ^${symlink//./\.}\.[0-9] ]] \
+    [[ $(readlink "$private_lib/$symlink") =~ ^${symlink//./\\.}\.[0-9] ]] \
         || fail "$symlink does not link to a versioned runtime SONAME"
 done
 

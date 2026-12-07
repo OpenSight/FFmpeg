@@ -268,6 +268,18 @@ grep -Fq 's/^Version:.*/Version: %{x265_version}/' "$spec" \
     || fail "the spec does not repair an empty x265 pkg-config version"
 grep -Fq 'read -r -a probe_cflags' "$SCRIPT_DIR/verify-installed.sh" \
     || fail "the devel probe does not split the pkg-config flag list"
+for verifier in verify-installed.sh verify-package.sh; do
+    grep -Fq '${symlink//./\\.}' "$SCRIPT_DIR/$verifier" \
+        || fail "$verifier does not escape dots in the SONAME regex"
+done
+grep -Fq 'nothing provides opensight-ffmpeg = $new_vr' \
+    "$SCRIPT_DIR/verify-upgrade-installed.sh" \
+    || fail "the upgrade check does not assert the exact strict pin message"
+grep -Fq '[[ ! -e "$private_lib/libavdevice.so" ]]' \
+    "$SCRIPT_DIR/verify-upgrade-installed.sh" \
+    || fail "the upgrade check does not assert the removed libavdevice.so"
+grep -Fq 'old_vr=$(rpm -qp --qf' "$SCRIPT_DIR/verify-upgrade-installed.sh" \
+    || fail "the upgrade check does not derive the old release from its RPM"
 
 echo "== syntax =="
 for script in "$SCRIPT_DIR"/*.sh; do

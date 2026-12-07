@@ -377,7 +377,7 @@ while IFS= read -r -d '' entry; do
 done < <(find "$devel_extract/usr/lib/opensight/ffmpeg/lib" -maxdepth 1 -type f -print0)
 for symlink in "${devel_lib_symlinks[@]}"; do
     target=$(readlink "$devel_extract/usr/lib/opensight/ffmpeg/lib/$symlink")
-    [[ $target =~ ^${symlink//./\.}\.[0-9] ]] \
+    [[ $target =~ ^${symlink//./\\.}\.[0-9] ]] \
         || fail "$symlink does not link to a versioned runtime SONAME: $target"
 done
 for module in "${devel_modules[@]}"; do
