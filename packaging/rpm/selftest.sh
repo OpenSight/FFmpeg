@@ -244,6 +244,31 @@ for soname in 'libcurl.so.4()(64bit)' 'libva.so.2()(64bit)' 'libz.so.1()(64bit)'
     fi
 done
 
+echo "== spec split =="
+spec=$SCRIPT_DIR/opensight-ffmpeg.spec
+grep -Eq '^%package devel$' "$spec" || fail "the devel subpackage is missing"
+grep -Eq '^Requires:[[:space:]]+opensight-ffmpeg = %\{version\}-%\{release\}$' "$spec" \
+    || fail "the devel subpackage does not pin the exact runtime release"
+grep -Fq '%{private_prefix}/lib/libavcodec.so.*' "$spec" \
+    || fail "the runtime file list does not restrict libavcodec to versioned SONAMEs"
+grep -Eq '^%\{private_prefix\}/lib/libavcodec\.so$' "$spec" \
+    || fail "the devel file list does not own the unversioned libavcodec symlink"
+for module in libavcodec libavformat libavfilter libavutil libswresample libswscale x264 x265; do
+    grep -Fq "%{private_prefix}/lib/pkgconfig/$module.pc" "$spec" \
+        || fail "the devel file list is missing $module.pc"
+done
+pc_entries=$(grep -cE '^%\{private_prefix\}/lib/pkgconfig/.*\.pc$' "$spec")
+[[ $pc_entries == 8 ]] || fail "expected 8 pkg-config entries in the spec, found $pc_entries"
+runtime_sonames=$(grep -cE '^%\{private_prefix\}/lib/lib.*\.so\.\*$' "$spec")
+[[ $runtime_sonames == 9 ]] \
+    || fail "expected 9 versioned runtime library entries, found $runtime_sonames"
+grep -Eq '^%global x265_version[[:space:]]+4\.1$' "$spec" \
+    || fail "the locked x265 source version global is missing"
+grep -Fq 's/^Version:.*/Version: %{x265_version}/' "$spec" \
+    || fail "the spec does not repair an empty x265 pkg-config version"
+grep -Fq 'read -r -a probe_cflags' "$SCRIPT_DIR/verify-installed.sh" \
+    || fail "the devel probe does not split the pkg-config flag list"
+
 echo "== syntax =="
 for script in "$SCRIPT_DIR"/*.sh; do
     bash -n "$script" || fail "bash syntax error in $script"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Rebuild the supplied SRPM in a fresh container, compare it with the
-# candidate binary RPM, then install and exercise the rebuilt RPM.
+# Rebuild the supplied SRPM in a fresh container, compare both rebuilt binary
+# RPMs with the candidates, then install and exercise the rebuilt pair.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -10,6 +10,7 @@ PODMAN_RUNROOT=${PODMAN_RUNROOT:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/containe
 
 srpm_path=
 rpm_path=
+devel_rpm_path=
 work_dir=
 log_file=
 mirror=${MIRROR:-}
@@ -20,6 +21,7 @@ while (( $# )); do
     case "$1" in
         --srpm) srpm_path=$2; shift 2 ;;
         --rpm) rpm_path=$2; shift 2 ;;
+        --devel-rpm) devel_rpm_path=$2; shift 2 ;;
         --work-dir) work_dir=$2; shift 2 ;;
         --mirror) mirror=$2; shift 2 ;;
         --vault-mirror) vault_mirror=$2; shift 2 ;;
@@ -27,15 +29,16 @@ while (( $# )); do
         --log) log_file=$2; shift 2 ;;
         --jobs) jobs=$2; shift 2 ;;
         -h|--help)
-            echo "usage: $0 --srpm FILE --rpm FILE --work-dir DIR [--mirror URL] [--vault-mirror URL] [--no-vault] [--log FILE] [--jobs N]"
+            echo "usage: $0 --srpm FILE --rpm FILE --devel-rpm FILE --work-dir DIR [--mirror URL] [--vault-mirror URL] [--no-vault] [--log FILE] [--jobs N]"
             exit 0
             ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
-[[ -n $srpm_path && -n $rpm_path && -n $work_dir ]] \
-    || { echo "--srpm, --rpm and --work-dir are required" >&2; exit 2; }
-[[ -f $srpm_path && -f $rpm_path ]] || { echo "RPM or SRPM not found" >&2; exit 2; }
+[[ -n $srpm_path && -n $rpm_path && -n $devel_rpm_path && -n $work_dir ]] \
+    || { echo "--srpm, --rpm, --devel-rpm and --work-dir are required" >&2; exit 2; }
+[[ -f $srpm_path && -f $rpm_path && -f $devel_rpm_path ]] \
+    || { echo "RPM, devel RPM or SRPM not found" >&2; exit 2; }
 [[ -n $log_file ]] && exec > >(tee -a "$log_file") 2>&1
 
 fail() {
@@ -57,39 +60,65 @@ echo "== rebuild =="
     "$BASE_IMAGE" /bin/bash /packaging/rebuild-srpm.sh "/src/$(basename "$srpm_path")"
 
 mapfile -t rebuilt_rpms < <(find "$work_dir/rebuilt" -maxdepth 1 -type f -name 'opensight-ffmpeg-*.rpm')
-[[ ${#rebuilt_rpms[@]} -eq 1 ]] \
-    || fail "expected exactly one rebuilt binary RPM, found ${#rebuilt_rpms[@]}"
-rebuilt_rpm=${rebuilt_rpms[0]}
+[[ ${#rebuilt_rpms[@]} -eq 2 ]] \
+    || fail "expected the runtime and devel binary RPMs, found ${#rebuilt_rpms[@]}"
+rebuilt_rpm=
+rebuilt_devel_rpm=
+for rebuilt in "${rebuilt_rpms[@]}"; do
+    case $(rpm -qp --qf '%{NAME}' "$rebuilt") in
+        opensight-ffmpeg) rebuilt_rpm=$rebuilt ;;
+        opensight-ffmpeg-devel) rebuilt_devel_rpm=$rebuilt ;;
+        *) fail "unexpected rebuilt package: $rebuilt" ;;
+    esac
+done
+[[ -n $rebuilt_rpm && -n $rebuilt_devel_rpm ]] \
+    || fail "the rebuilt RPM set is incomplete"
+
+compare_rpm() {
+    local candidate=$1
+    local rebuilt=$2
+    local label=$3
+    local candidate_nevra rebuilt_nevra
+    candidate_nevra=$(rpm -qp --qf '%{NEVRA}' "$candidate")
+    rebuilt_nevra=$(rpm -qp --qf '%{NEVRA}' "$rebuilt")
+    [[ $candidate_nevra == "$rebuilt_nevra" ]] \
+        || fail "$label rebuilt NEVRA $rebuilt_nevra differs from $candidate_nevra"
+    local candidate_files rebuilt_files
+    candidate_files=$(rpm -qpl "$candidate" | sort)
+    rebuilt_files=$(rpm -qpl "$rebuilt" | sort)
+    [[ $candidate_files == "$rebuilt_files" ]] || {
+        diff <(printf '%s\n' "$candidate_files") <(printf '%s\n' "$rebuilt_files") >&2 || true
+        fail "$label rebuilt payload file list differs"
+    }
+    local candidate_requires rebuilt_requires
+    candidate_requires=$(rpm -qp --requires "$candidate" | sort)
+    rebuilt_requires=$(rpm -qp --requires "$rebuilt" | sort)
+    [[ $candidate_requires == "$rebuilt_requires" ]] \
+        || fail "$label rebuilt generated Requires differ"
+    local candidate_provides rebuilt_provides
+    candidate_provides=$(rpm -qp --provides "$candidate" | sort)
+    rebuilt_provides=$(rpm -qp --provides "$rebuilt" | sort)
+    [[ $candidate_provides == "$rebuilt_provides" ]] \
+        || fail "$label rebuilt generated Provides differ"
+
+    local candidate_sha rebuilt_sha
+    candidate_sha=$(sha256sum "$candidate" | awk '{print $1}')
+    rebuilt_sha=$(sha256sum "$rebuilt" | awk '{print $1}')
+    printf '%s candidate sha256: %s\n%s rebuilt sha256:   %s\n' \
+        "$label" "$candidate_sha" "$label" "$rebuilt_sha"
+    if [[ $candidate_sha == "$rebuilt_sha" ]]; then
+        echo "$label rebuilt RPM is byte-identical to the candidate"
+    else
+        echo "$label rebuilt RPM is not byte-identical; payload and metadata match"
+    fi
+}
 
 echo "== comparison =="
-candidate_nevra=$(rpm -qp --qf '%{NEVRA}' "$rpm_path")
-rebuilt_nevra=$(rpm -qp --qf '%{NEVRA}' "$rebuilt_rpm")
-[[ $candidate_nevra == "$rebuilt_nevra" ]] \
-    || fail "rebuilt NEVRA $rebuilt_nevra differs from $candidate_nevra"
-candidate_files=$(rpm -qpl "$rpm_path" | sort)
-rebuilt_files=$(rpm -qpl "$rebuilt_rpm" | sort)
-[[ $candidate_files == "$rebuilt_files" ]] || {
-    diff <(printf '%s\n' "$candidate_files") <(printf '%s\n' "$rebuilt_files") >&2 || true
-    fail "rebuilt payload file list differs"
-}
-candidate_requires=$(rpm -qp --requires "$rpm_path" | sort)
-rebuilt_requires=$(rpm -qp --requires "$rebuilt_rpm" | sort)
-[[ $candidate_requires == "$rebuilt_requires" ]] \
-    || fail "rebuilt generated Requires differ"
-candidate_provides=$(rpm -qp --provides "$rpm_path" | sort)
-rebuilt_provides=$(rpm -qp --provides "$rebuilt_rpm" | sort)
-[[ $candidate_provides == "$rebuilt_provides" ]] \
-    || fail "rebuilt generated Provides differ"
-
-candidate_sha=$(sha256sum "$rpm_path" | awk '{print $1}')
-rebuilt_sha=$(sha256sum "$rebuilt_rpm" | awk '{print $1}')
-printf 'candidate sha256: %s\nrebuilt sha256:   %s\n' "$candidate_sha" "$rebuilt_sha"
-[[ $candidate_sha == "$rebuilt_sha" ]] \
-    && echo "rebuilt RPM is byte-identical to the candidate" \
-    || echo "rebuilt RPM is not byte-identical; payload and metadata match"
+compare_rpm "$rpm_path" "$rebuilt_rpm" "runtime"
+compare_rpm "$devel_rpm_path" "$rebuilt_devel_rpm" "devel"
 
 echo "== rebuilt package checks and isolated install =="
-verify_args=(--rpm "$rebuilt_rpm" --srpm "$srpm_path")
+verify_args=(--rpm "$rebuilt_rpm" --devel-rpm "$rebuilt_devel_rpm" --srpm "$srpm_path")
 if [[ -n $mirror ]]; then
     verify_args+=(--mirror "$mirror")
 fi
@@ -101,4 +130,5 @@ if [[ $no_vault == 1 ]]; then
 fi
 bash "$SCRIPT_DIR/verify-package.sh" "${verify_args[@]}"
 
-echo "SRPM rebuild verification passed for $rebuilt_nevra"
+rebuilt_nevra=$(rpm -qp --qf '%{NEVRA}' "$rebuilt_rpm")
+echo "SRPM rebuild verification passed for $rebuilt_nevra and $(rpm -qp --qf '%{NEVRA}' "$rebuilt_devel_rpm")"
